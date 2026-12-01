@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meteor Dodge — a one-prompt game</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #070312; overflow: hidden; }
+  #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; background: #0b0620; border-radius: 12px;
+           box-shadow: 0 0 60px rgba(196, 28, 131, .35);
+           width: min(100vw, 177.78vh); height: min(100vh, 56.25vw); }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="960" height="540"></canvas></div>
+<script>
+(function () {
+  "use strict";
+  var canvas = document.getElementById("game");
+  var ctx = canvas.getContext("2d");
+  var W = canvas.width, H = canvas.height;
+
+  var params = new URLSearchParams(location.search);
+  var AUTOPLAY = params.get("autoplay") === "1";
+
+  var state = "title"; // title | playing | over
+  var score = 0, lives = 3, elapsed = 0, best = 0;
+  var ship = { x: W / 2, y: H - 70, w: 46, h: 34, vx: 0 };
+  var meteors = [], sparks = [], stars = [];
+  var spawnTimer = 0, invuln = 0, flash = 0, shake = 0;
+  var keys = {};
+  var mouseX = null;
+
+  for (var i = 0; i < 90; i++) {
+    stars.push({ x: Math.random() * W, y: Math.random() * H,
+                 r: Math.random() * 1.6 + 0.4, s: Math.random() * 12 + 4 });
+  }
+
+  function reset() {
+    score = 0; lives = 3; elapsed = 0;
+    meteors = []; sparks = [];
+    ship.x = W / 2; ship.vx = 0;
+    invuln = 0; flash = 0;
+    state = "playing";
+  }
+
+  function spawnMeteor() {
+    var r = 12 + Math.random() * 22;
+    var speed = 140 + Math.random() * 160 + elapsed * 6;
+    if (speed > 520) speed = 520;
+    meteors.push({
+      x: 30 + Math.random() * (W - 60), y: -r - 10, r: r,
+      vy: speed, vx: (Math.random() - 0.5) * 60,
+      rot: Math.random() * Math.PI * 2, vr: (Math.random() - 0.5) * 2.4,
+      hue: 18 + Math.random() * 26
+    });
+  }
+
+  function burst(x, y, color, n) {
+    for (var i = 0; i < n; i++) {
+      var a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 220;
+      sparks.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+                    life: 0.5 + Math.random() * 0.4, max: 0.9, color: color });
+    }
+  }
+
+  function circleHit(ax, ay, ar, bx, by, br) {
+    var dx = ax - bx, dy = ay - by, rr = ar + br;
+    return dx * dx + dy * dy < rr * rr * 0.82;
+  }
+
+  function autopilot(dt) {
+    // Steer toward the widest gap under the ship: look at the nearest
+    // meteors above the ship and move away from the closest threat.
+    var threat = null, bestD = 1e9;
+    for (var i = 0; i < meteors.length; i++) {
+      var m = meteors[i];
+      if (m.y < ship.y && m.y > ship.y - 260) {
+        var d = Math.abs(m.x - ship.x);
+        if (d < bestD) { bestD = d; threat = m; }
+      }
+    }
+    if (threat && bestD < 110) {
+      var dir = ship.x < threat.x ? -1 : 1;
+      ship.x += dir * 430 * dt;
+    } else {
+      ship.x += (W / 2 - ship.x) * 0.6 * dt;
+    }
+    if (ship.x < 30) ship.x = 30;
+    if (ship.x > W - 30) ship.x = W - 30;
+  }
+
+  function update(dt) {
+    elapsed += dt;
+    score = Math.floor(elapsed * 10);
+    if (invuln > 0) invuln -= dt;
+    if (flash > 0) flash -= dt;
+    if (shake > 0) shake -= dt;
+
+    if (AUTOPLAY) {
+      autopilot(dt);
+    } else {
+      var accel = 0;
+      if (keys["ArrowLeft"] || keys["a"]) accel -= 1;
+      if (keys["ArrowRight"] || keys["d"]) accel += 1;
+      ship.vx += accel * 2600 * dt;
+      ship.vx *= Math.pow(0.12, dt);
+      ship.x += ship.vx * dt;
+      if (mouseX !== null) {
+        ship.x += (mouseX - ship.x) * Math.min(1, dt * 14);
+        ship.vx = 0;
+      }
+    }
+    if (ship.x < 26) { ship.x = 26; ship.vx = 0; }
+    if (ship.x > W - 26) { ship.x = W - 26; ship.vx = 0; }
+
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnMeteor();
+      var gap = 0.62 - Math.min(0.38, elapsed * 0.012);
+      spawnTimer = gap * (0.7 + Math.random() * 0.6);
+    }
+
+    for (var i = meteors.length - 1; i >= 0; i--) {
+      var m = meteors[i];
+      m.y += m.vy * dt; m.x += m.vx * dt; m.rot += m.vr * dt;
+      if (m.y - m.r > H) {
+        score += 5;
+        meteors.splice(i, 1);
+        continue;
+      }
+      if (invuln <= 0 && circleHit(ship.x, ship.y, 16, m.x, m.y, m.r)) {
+        lives -= 1;
+        invuln = 1.6; flash = 0.35; shake = 0.35;
+        burst(ship.x, ship.y, "#ff5a3c", 26);
+        burst(m.x, m.y, "#ffb347", 18);
+        meteors.splice(i, 1);
+        if (lives <= 0) {
+          state = "over";
+          if (score > best) best = score;
+          burst(ship.x, ship.y, "#ff2d78", 60);
+        }
+      }
+    }
+
+    for (var j = sparks.length - 1; j >= 0; j--) {
+      var s = sparks[j];
+      s.x += s.vx * dt; s.y += s.vy * dt; s.life -= dt;
+      if (s.life <= 0) sparks.splice(j, 1);
+    }
+  }
+
+  function drawShip() {
+    ctx.save();
+    ctx.translate(ship.x, ship.y);
+    if (invuln > 0 && Math.floor(invuln * 12) % 2 === 0) ctx.globalAlpha = 0.35;
+    var grad = ctx.createLinearGradient(0, -18, 0, 16);
+    grad.addColorStop(0, "#7df9ff"); grad.addColorStop(1, "#c41c83");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(0, -18); ctx.lineTo(16, 14); ctx.lineTo(6, 8);
+    ctx.lineTo(-6, 8); ctx.lineTo(-16, 14); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath(); ctx.arc(0, -4, 4, 0, Math.PI * 2); ctx.fill();
+    var flame = 10 + Math.random() * 12;
+    ctx.fillStyle = "rgba(255, 170, 60, 0.9)";
+    ctx.beginPath();
+    ctx.moveTo(-6, 14); ctx.lineTo(0, 14 + flame); ctx.lineTo(6, 14);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawMeteor(m) {
+    ctx.save();
+    ctx.translate(m.x, m.y); ctx.rotate(m.rot);
+    var g = ctx.createRadialGradient(-m.r * 0.3, -m.r * 0.3, m.r * 0.1, 0, 0, m.r);
+    g.addColorStop(0, "hsl(" + m.hue + ", 90%, 62%)");
+    g.addColorStop(1, "hsl(" + (m.hue - 8) + ", 80%, 28%)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    var n = 9;
+    for (var k = 0; k <= n; k++) {
+      var a = (k / n) * Math.PI * 2;
+      var rr = m.r * (0.82 + 0.18 * Math.sin(a * 3 + m.rot));
+      var px = Math.cos(a) * rr, py = Math.sin(a) * rr;
+      if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "rgba(255, 220, 160, 0.55)";
+    ctx.beginPath(); ctx.arc(-m.r * 0.3, -m.r * 0.35, m.r * 0.22, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawHUD() {
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 26px monospace";
+    ctx.textAlign = "left"; ctx.textBaseline = "top";
+    ctx.fillText("SCORE  " + score, 20, 16);
+    ctx.textAlign = "right";
+    var hearts = "";
+    for (var i = 0; i < 3; i++) hearts += (i < lives) ? "♥ " : "♡ ";
+    ctx.fillStyle = "#ff5a7a";
+    ctx.fillText(hearts, W - 20, 16);
+    ctx.fillStyle = "rgba(255,255,255,0.55)";
+    ctx.font = "15px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("ARROWS / MOUSE TO STEER", 20, H - 30);
+  }
+
+  function drawTitle() {
+    ctx.fillStyle = "rgba(7, 3, 18, 0.72)";
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 64px monospace";
+    ctx.fillText("METEOR DODGE", W / 2, H / 2 - 70);
+    ctx.fillStyle = "#ff5ad0";
+    ctx.font = "bold 24px monospace";
+    ctx.fillText("one prompt · one file · built by an AI agent", W / 2, H / 2 - 12);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "22px monospace";
+    ctx.fillText("Dodge the meteors. 3 lives. How long can you last?", W / 2, H / 2 + 42);
+    ctx.fillStyle = "#7df9ff";
+    ctx.font = "bold 26px monospace";
+    var blink = Math.floor(performance.now() / 500) % 2 === 0;
+    if (blink) ctx.fillText("PRESS SPACE OR CLICK TO PLAY", W / 2, H / 2 + 100);
+  }
+
+  function drawOver() {
+    ctx.fillStyle = "rgba(7, 3, 18, 0.66)";
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ff2d78";
+    ctx.font = "bold 58px monospace";
+    ctx.fillText("GAME OVER", W / 2, H / 2 - 60);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 30px monospace";
+    ctx.fillText("SCORE  " + score + "    ·    BEST  " + best, W / 2, H / 2 + 4);
+    ctx.fillStyle = "#7df9ff";
+    ctx.font = "bold 24px monospace";
+    var blink = Math.floor(performance.now() / 500) % 2 === 0;
+    if (blink) ctx.fillText("PRESS R OR CLICK TO PLAY AGAIN", W / 2, H / 2 + 62);
+  }
+
+  function draw() {
+    ctx.save();
+    if (shake > 0) {
+      ctx.translate((Math.random() - 0.5) * 10 * shake * 3,
+                    (Math.random() - 0.5) * 10 * shake * 3);
+    }
+    ctx.fillStyle = "#0b0620";
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+    for (var i = 0; i < stars.length; i++) {
+      var st = stars[i];
+      st.y += st.s * 0.016;
+      if (st.y > H) { st.y = 0; st.x = Math.random() * W; }
+      ctx.fillStyle = "rgba(255,255,255,0.75)";
+      ctx.beginPath(); ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2); ctx.fill();
+    }
+    if (state === "playing" || state === "over") {
+      for (var j = 0; j < meteors.length; j++) drawMeteor(meteors[j]);
+      for (var k = 0; k < sparks.length; k++) {
+        var s = sparks[k];
+        ctx.globalAlpha = Math.max(0, s.life / s.max);
+        ctx.fillStyle = s.color;
+        ctx.beginPath(); ctx.arc(s.x, s.y, 3.5, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      if (state === "playing") drawShip();
+      drawHUD();
+    }
+    if (flash > 0) {
+      ctx.fillStyle = "rgba(255, 45, 80, " + (flash * 0.9) + ")";
+      ctx.fillRect(-20, -20, W + 40, H + 40);
+    }
+    if (state === "title") drawTitle();
+    if (state === "over") drawOver();
+    ctx.restore();
+  }
+
+  var last = performance.now();
+  function loop(now) {
+    var dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (state === "playing") update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  function start() {
+    if (state === "title" || state === "over") reset();
+  }
+
+  window.addEventListener("keydown", function (e) {
+    keys[e.key] = true;
+    if (e.key === " " || e.key === "Enter") { start(); e.preventDefault(); }
+    if (e.key === "r" || e.key === "R") start();
+    if (e.key.indexOf("Arrow") === 0) e.preventDefault();
+  });
+  window.addEventListener("keyup", function (e) { keys[e.key] = false; });
+  canvas.addEventListener("pointermove", function (e) {
+    var r = canvas.getBoundingClientRect();
+    mouseX = (e.clientX - r.left) * (W / r.width);
+  });
+  canvas.addEventListener("pointerdown", start);
+
+  if (AUTOPLAY) reset();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
