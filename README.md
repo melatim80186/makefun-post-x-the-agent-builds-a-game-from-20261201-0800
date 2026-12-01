@@ -76,9 +76,11 @@ Post `video.mp4` natively on X from a public account with this text:
 - The game was loaded in a real headless browser (Playwright + Chromium)
   and played by an autopilot: score, lives, meteors and the game-over state
   were all captured as real frames, not mocked up.
-- The video was watched back frame by frame in two review rounds; the
+- The video was watched back frame by frame in three review rounds; the
   second round moved the gameplay cut later (denser action from the first
-  frame) and the caption to the top so it never covers the ship.
+  frame) and the caption to the top so it never covers the ship, and the
+  third lengthened the end card's hold so the referral code stays legible
+  for over two seconds.
 - `main.ts` was tested with a temporary `POST.json` in a scratch folder:
   the copy is byte-exact and identical across two runs. The scratch file
   was deleted; no `POST.json` is committed until the video is posted.
